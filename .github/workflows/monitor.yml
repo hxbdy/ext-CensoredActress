@@ -1,0 +1,42 @@
+name: 動作確認
+
+# 拡張機能を Chrome / Edge / Firefox に読み込み、実サイトでの動作を確認する。
+# 判定の意味と確認内容は .github/monitor/monitor.py を参照。
+on:
+  schedule:
+    - cron: "23 20 * * 0"   # 毎週月曜 5:23 (日本時間)
+  push:
+    branches: [main, master]
+    paths-ignore: ["**/*.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitor:
+    name: ${{ matrix.browser }}
+    runs-on: ubuntu-latest   # 3ブラウザと各ドライバーが入っている
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, edge, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install selenium==4.55.0
+      - name: 動作確認
+        run: xvfb-run -a -s "-screen 0 1400x1000x24" python .github/monitor/monitor.py ${{ matrix.browser }}
+      - name: 結果を表示
+        if: always()
+        run: cat monitor-out/result.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: monitor-${{ matrix.browser }}
+          path: monitor-out/
+          if-no-files-found: ignore
