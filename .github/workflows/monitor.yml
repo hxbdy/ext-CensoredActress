@@ -1,6 +1,6 @@
 name: 動作確認
 
-# 拡張機能を Chrome / Edge / Firefox に読み込み、実サイトでの動作を確認する。
+# 拡張機能を Chrome / Edge / Firefox に読み込み、模擬ページと実サイトでの動作を確認する。
 # 判定の意味と確認内容は .github/monitor/monitor.py を参照。
 on:
   schedule:
@@ -24,17 +24,27 @@ jobs:
       matrix:
         browser: [chrome, edge, firefox]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install selenium==4.55.0
-      - name: 動作確認
+      - name: Edge のサンドボックスの権限を直す
+        if: matrix.browser == 'edge'   # 実行環境の初期状態では権限が足りず起動しない
+        run: |
+          sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
+          sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+      - name: 模擬ページで確認
+        run: |
+          sudo sysctl -q net.ipv4.ip_unprivileged_port_start=443
+          xvfb-run -a -s "-screen 0 1400x1000x24" python .github/monitor/monitor.py ${{ matrix.browser }} --mock
+      - name: 実サイトで確認
+        if: ${{ !cancelled() }}
         run: xvfb-run -a -s "-screen 0 1400x1000x24" python .github/monitor/monitor.py ${{ matrix.browser }}
       - name: 結果を表示
         if: always()
-        run: cat monitor-out/result.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+        run: cat monitor-out/result-*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: monitor-${{ matrix.browser }}

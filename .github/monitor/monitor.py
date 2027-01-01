@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""このリポジトリの拡張機能をブラウザに読み込み、実サイトでの動作を確認する。
+"""このリポジトリの拡張機能をブラウザに読み込み、動作を確認する。
 
-使い方: python .github/monitor/monitor.py chrome   (chrome / edge / firefox)
-結果:   monitor-out/result.md と、失敗時の画面 (*.png)
+使い方: python .github/monitor/monitor.py chrome          実サイトで確認 (chrome / edge / firefox)
+        python .github/monitor/monitor.py chrome --mock   模擬ページで確認 (サイトには接続しない)
+結果:   monitor-out/result-live.md, result-mock.md と、失敗時の画面 (*.png)
+
+模擬ページ (mock_site.py) は拡張機能のコードの不具合を見つけるためのもの。
+サイト側の変更で動かなくなったことは、実サイトでの確認でしか分からない。
 確認内容はリポジトリ名で決まる (下の CHECKS)。
 
 判定
@@ -30,8 +34,9 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "monitor-out"
 # 商品が見つからなくなったら入れ替える (新品が両サイトで売られている商品のJAN)
 JANS = ["4902370548495", "4901777018686", "4902102072618"]
-WAIT = int(os.environ.get("EXTMON_WAIT", "30"))
-RESOLVE = os.environ.get("EXTMON_RESOLVE")  # 模擬サーバーでの検証用
+MOCK = "--mock" in sys.argv
+WAIT = 10 if MOCK else 30
+RESOLVE = "127.0.0.1" if MOCK else None
 
 
 class Blocked(Exception):
@@ -73,7 +78,8 @@ def start(browser):
             o.accept_insecure_certs = True
         d = webdriver.Firefox(options=o)
     else:
-        o = webdriver.ChromeOptions() if browser == "chrome" else webdriver.EdgeOptions()
+        chrome = browser == "chrome"
+        o = webdriver.ChromeOptions() if chrome else webdriver.EdgeOptions()
         o.enable_bidi = True
         o.enable_webextensions = True  # 製品版 Chrome は --load-extension が使えないため BiDi で入れる
         o.add_argument("--lang=ja")
@@ -84,7 +90,11 @@ def start(browser):
             o.add_argument(f"--host-resolver-rules=MAP * {RESOLVE}")
             o.add_argument("--no-proxy-server")
             o.add_argument("--ignore-certificate-errors")
-        d = webdriver.Chrome(options=o) if browser == "chrome" else webdriver.Edge(options=o)
+        log = str(OUT / f"{browser}-driver.log")
+        if chrome:
+            d = webdriver.Chrome(options=o, service=webdriver.ChromeService(log_output=log, service_args=["--verbose"]))
+        else:
+            d = webdriver.Edge(options=o, service=webdriver.EdgeService(log_output=log, service_args=["--verbose"]))
     d.set_page_load_timeout(60)
     d.set_window_size(1400, 1000)
     return d
@@ -351,6 +361,9 @@ def run_extension(browser, repo, path, version):
         try:
             d = start(browser)
         except Exception as e:
+            log = OUT / f"{browser}-driver.log"
+            if log.exists():  # 原因調査用
+                print(log.read_text(encoding="utf-8", errors="replace")[-8000:])
             row("読み込み", "BLOCKED", f"ブラウザを起動できません: {str(e).splitlines()[0][:200]}")
             return rows
         try:
@@ -365,7 +378,7 @@ def run_extension(browser, repo, path, version):
                 status, detail = attempt(d, fn)
             if status != "OK":
                 try:
-                    d.save_screenshot(str(OUT / f"{browser}-{i + 1}.png"))
+                    d.save_screenshot(str(OUT / f"{'mock' if MOCK else 'live'}-{browser}-{i + 1}.png"))
                 except WebDriverException:
                     pass
             row(name, status, detail)
@@ -382,20 +395,24 @@ def main():
     if repo is None:
         sys.exit(f"{name} の確認内容が monitor.py の CHECKS にありません")
     OUT.mkdir(exist_ok=True)
+    if MOCK:
+        import mock_site
+        mock_site.start(JANS[0])
     with tempfile.TemporaryDirectory() as tmp:
         rows = run_extension(browser, repo, *package(ROOT, browser, Path(tmp)))
 
     now = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
-    md = [f"### {repo} {rows[0]['version']} / {browser} ({now} 日本時間)", "", "| 確認項目 | 判定 | 詳細 |", "|---|---|---|"]
+    md = [f"### {'模擬ページ' if MOCK else '実サイト'}: {repo} {rows[0]['version']} / {browser} ({now} 日本時間)", "", "| 確認項目 | 判定 | 詳細 |", "|---|---|---|"]
     md += [f"| {r['check']} | {r['status']} | {r['detail'].replace('|', '/')} |" for r in rows]
     text = "\n".join(md) + "\n"
-    (OUT / "result.md").write_text(text, encoding="utf-8")
+    (OUT / f"result-{'mock' if MOCK else 'live'}.md").write_text(text, encoding="utf-8")
     print(text)
+    failed = ("NG", "BLOCKED") if MOCK else ("NG",)  # 模擬ページは必ず開けるはず
     for r in rows:  # Actions の画面に注釈を出す
         if r["status"] != "OK":
-            level = "error" if r["status"] == "NG" else "warning"
+            level = "error" if r["status"] in failed else "warning"
             print(f"::{level} title={browser} {r['check']} {r['status']}::{r['detail']}")
-    return 1 if any(r["status"] == "NG" for r in rows) else 0
+    return 1 if any(r["status"] in failed for r in rows) else 0
 
 
 if __name__ == "__main__":
